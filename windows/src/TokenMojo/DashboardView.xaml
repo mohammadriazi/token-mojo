@@ -64,7 +64,8 @@
             </Grid>
 
             <!-- 5-hour and 7-day rings; absent for API-key users -->
-            <ItemsControl ItemsSource="{Binding Limits}" Visibility="{Binding Limits, Converter={StaticResource VisibleWhen}}">
+            <ItemsControl ItemsSource="{Binding Limits}" Visibility="{Binding Limits, Converter={StaticResource VisibleWhen}}"
+                          Margin="0,0,-10,0">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <UniformGrid Rows="1" />

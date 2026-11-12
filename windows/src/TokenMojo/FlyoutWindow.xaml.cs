@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 
 namespace TokenMojo;
@@ -16,6 +17,10 @@ public partial class FlyoutWindow : Window
         InitializeComponent();
         WindowChrome.Apply(this, round: true);
         Deactivated += (_, _) => HideFlyout();
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) HideFlyout();
+        };
     }
 
     public event EventHandler? PopOutRequested;
@@ -31,7 +36,7 @@ public partial class FlyoutWindow : Window
         }
         // Clicking the tray icon while open deactivates (hides) the flyout first; don't reopen it.
         if (DateTime.UtcNow - _hiddenAt < ReopenGuard) return;
-        LaunchAtLoginCheck.Visibility = StartupRegistration.IsEnabled ? Visibility.Visible : Visibility.Hidden;
+        ShowLaunchAtLogin();
         Show();
         PlaceNearCursor();
         Activate();
@@ -73,7 +78,14 @@ public partial class FlyoutWindow : Window
     private void OnToggleLaunchAtLogin(object sender, RoutedEventArgs e)
     {
         StartupRegistration.Toggle();
-        LaunchAtLoginCheck.Visibility = StartupRegistration.IsEnabled ? Visibility.Visible : Visibility.Hidden;
+        ShowLaunchAtLogin();
+    }
+
+    private void ShowLaunchAtLogin()
+    {
+        bool enabled = StartupRegistration.IsEnabled;
+        LaunchAtLogin.IsChecked = enabled;
+        LaunchAtLoginCheck.Visibility = enabled ? Visibility.Visible : Visibility.Hidden;
     }
 
     private void OnQuit(object sender, RoutedEventArgs e) => Application.Current.Shutdown();

@@ -7,11 +7,11 @@
         SizeToContent="WidthAndHeight" WindowStartupLocation="Manual" Left="-10000" Top="-10000"
         Background="{DynamicResource WindowBrush}" BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="1">
     <Window.Resources>
-        <Style x:Key="MenuButton" TargetType="Button">
+        <Style x:Key="MenuButton" TargetType="ButtonBase">
             <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
+                    <ControlTemplate TargetType="ButtonBase">
                         <Border x:Name="Chrome" Background="Transparent" CornerRadius="5" Padding="10,6">
                             <ContentPresenter />
                         </Border>
@@ -31,13 +31,15 @@
         <!-- The Mac dropdown's menu items -->
         <StackPanel Margin="6">
             <Button Style="{StaticResource MenuButton}" Content="Pop Out Window" Click="OnPopOut" />
-            <Button Style="{StaticResource MenuButton}" Click="OnToggleLaunchAtLogin">
+            <!-- A ToggleButton so Narrator reports the on/off state the checkmark shows -->
+            <ToggleButton x:Name="LaunchAtLogin" Style="{StaticResource MenuButton}" Click="OnToggleLaunchAtLogin"
+                          AutomationProperties.Name="Launch at Login">
                 <DockPanel>
                     <TextBlock x:Name="LaunchAtLoginCheck" DockPanel.Dock="Right" FontFamily="{DynamicResource IconFont}"
                                Text="&#xE73E;" VerticalAlignment="Center" />
                     <TextBlock Text="Launch at Login" Width="290" />
                 </DockPanel>
-            </Button>
+            </ToggleButton>
             <Button Style="{StaticResource MenuButton}" Content="Quit" Click="OnQuit" />
         </StackPanel>
     </StackPanel>

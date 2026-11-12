@@ -119,6 +119,21 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void LoadCurrent_NewestStateFileUndecodable_FallsBackToOlderSource()
+    {
+        // Arrange
+        _temp.Write("win/cctokmon-state.json", Payloads.ForSession("from-windows"), Now.AddMinutes(-30));
+        _temp.Write("wsl/cctokmon-state.json", "not json", Now.AddMinutes(-1));
+
+        // Act
+        LoadedState? current = SessionStore.LoadCurrent([_temp.Source("win"), _temp.Source("wsl")]);
+
+        // Assert
+        Assert.Equal("from-windows", current?.State.SessionId);
+        Assert.Equal("win", current?.Source.Name);
+    }
+
+    [Fact]
     public void LoadCurrent_NoStateFileAnywhere_ReturnsNull()
     {
         // Act

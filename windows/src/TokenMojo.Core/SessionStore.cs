@@ -13,19 +13,22 @@ public static class SessionStore
 {
     private static readonly TimeSpan RecentWindow = TimeSpan.FromHours(12);
 
-    /// <summary>The newest state file across sources; rate limits are per account, so the latest write wins.</summary>
+    /// <summary>
+    /// The newest readable state file across sources; rate limits are per account, so the latest write wins.
+    /// A newest file that cannot be read falls back to the next, so one bad source does not blank the others.
+    /// </summary>
     public static LoadedState? LoadCurrent(IEnumerable<ClaudeSource> sources)
     {
-        (ClaudeSource source, FileInfo file) newest = sources
+        IEnumerable<(ClaudeSource source, FileInfo file)> newestFirst = sources
             .Select(source => (source, file: new FileInfo(source.StateFile)))
             .Where(candidate => candidate.file.Exists)
-            .OrderByDescending(candidate => candidate.file.LastWriteTimeUtc)
-            .FirstOrDefault();
-        if (newest.file is null) return null;
-        return new LoadedState(
-            BridgeState.Parse(ReadShared(newest.file.FullName)),
-            new DateTimeOffset(newest.file.LastWriteTimeUtc),
-            newest.source);
+            .OrderByDescending(candidate => candidate.file.LastWriteTimeUtc);
+        foreach ((ClaudeSource source, FileInfo file) in newestFirst)
+        {
+            if (TryRead(file) is { } state)
+                return new LoadedState(state, new DateTimeOffset(file.LastWriteTimeUtc), source);
+        }
+        return null;
     }
 
     // Claude Code signals no session end, so "recent" is the best proxy for "open".

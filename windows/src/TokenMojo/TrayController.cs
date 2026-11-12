@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.IO;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -15,6 +12,7 @@ internal sealed class TrayController : IDisposable
     // The bridge replaces the file via rename, so poll rather than watch it.
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
+    private const string LoadingMessage = "Loading Claude Code usage...";
     private const string NoDataMessage =
         "No bridge data yet. Enable the statusline bridge with install.sh, then start a Claude Code session.";
 
@@ -94,28 +92,20 @@ internal sealed class TrayController : IDisposable
             _sources = _locator.Locate();
             _lastDiscovery = now;
         }
-        try
-        {
-            LoadedState? current = SessionStore.LoadCurrent(_sources);
-            return new BridgeSnapshot(current, current is null ? [] : SessionStore.LoadSessions(_sources, now), null);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-        {
-            // The newest state file was replaced or its distro stopped mid-read; rediscover on the next tick.
-            _lastDiscovery = DateTimeOffset.MinValue;
-            Trace.TraceWarning("TokenMojo: cannot read bridge files: {0}", e.Message);
-            return new BridgeSnapshot(null, [], e.Message);
-        }
+        // SessionStore skips unreadable sources itself, so a stopped distro cannot blank the others.
+        LoadedState? current = SessionStore.LoadCurrent(_sources);
+        return new BridgeSnapshot(current, current is null ? [] : SessionStore.LoadSessions(_sources, now));
     }
 
+    // A null snapshot means the first load has not returned yet (wsl.exe can take seconds at login).
     private void Render(BridgeSnapshot? snapshot, DateTimeOffset now)
     {
         System.Drawing.Icon? previous = _notifyIcon.Icon;
         if (snapshot?.Current is not { } current)
         {
             _notifyIcon.Icon = TrayIcon.Render(new GlanceGauge("", null), Theme.TaskbarUsesLightTheme);
-            _notifyIcon.Text = "TokenMojo: no bridge data yet";
-            string message = snapshot?.Error ?? NoDataMessage;
+            _notifyIcon.Text = snapshot is null ? "TokenMojo: loading" : "TokenMojo: no bridge data yet";
+            string message = snapshot is null ? LoadingMessage : NoDataMessage;
             _flyout.View.ShowMessage(message);
             _popOut?.View.ShowMessage(message);
         }
@@ -150,5 +140,5 @@ internal sealed class TrayController : IDisposable
         Render(_latest, DateTimeOffset.Now);
     }
 
-    private sealed record BridgeSnapshot(LoadedState? Current, IReadOnlyList<SessionSnapshot> Sessions, string? Error);
+    private sealed record BridgeSnapshot(LoadedState? Current, IReadOnlyList<SessionSnapshot> Sessions);
 }
