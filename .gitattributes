@@ -1,0 +1,4 @@
+# Shell scripts and the sourced config must stay LF: Git for Windows
+# defaults to core.autocrlf=true, and bash fails on CRLF line endings.
+*.sh text eol=lf
+config.example text eol=lf
