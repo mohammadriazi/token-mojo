@@ -185,7 +185,8 @@ mkdir -p "$BIN_DIR"
 chmod +x "${SCRIPT_DIR}/cctokmon.sh"
 if [[ "$IS_WINDOWS" -eq 1 ]]; then
     # Git Bash's ln -s silently copies without Developer Mode, and a copy cannot
-    # find install.sh for --setup, so install a launcher instead
+    # find install.sh for --setup, so install a launcher instead.
+    # uninstall.sh matches the '# cctokmon launcher' marker line; keep them in sync.
     printf '#!/usr/bin/env bash\n# cctokmon launcher\nexec bash %q "$@"\n' "${SCRIPT_DIR}/cctokmon.sh" > "${BIN_DIR}/cctokmon"
     chmod +x "${BIN_DIR}/cctokmon"
     ok "Launcher: ${BIN_DIR}/cctokmon → ${SCRIPT_DIR}/cctokmon.sh"
