@@ -4,6 +4,13 @@
 
 set -uo pipefail
 
+# Bash 4+ — checked before any Bash 4-only syntax (declare -A, mapfile) runs.
+if [[ "${BASH_VERSINFO[0]}" -lt 4 ]]; then
+    printf 'cctokmon requires Bash 4.0+. You have %s.\n' "$BASH_VERSION" >&2
+    printf 'macOS users: brew install bash\n' >&2
+    exit 1
+fi
+
 readonly VERSION="0.1.0"
 
 # Resolve the real directory of this script (works through symlinks)
@@ -800,11 +807,6 @@ load_config() {
 }
 
 check_deps() {
-    if [[ "${BASH_VERSINFO[0]}" -lt 4 ]]; then
-        printf 'cctokmon requires Bash 4.0+. You have %s.\n' "$BASH_VERSION" >&2
-        printf 'macOS users: brew install bash\n' >&2
-        exit 1
-    fi
     if ! command -v jq >/dev/null 2>&1; then
         printf 'cctokmon requires jq.\n  Ubuntu/Debian: apt install jq\n  macOS: brew install jq\n' >&2
         exit 1
