@@ -29,8 +29,23 @@ warn() { printf '%s⚠%s  %s\n' "${YELLOW}" "${R}" "$*"; }
 err()  { printf '%s✗%s %s\n' "${RED}" "${R}" "$*" >&2; }
 info() { printf '  %s\n' "$*"; }
 
-# ── Detect OS and package manager ──────────────────────────────────────────────
 OS="$(uname -s)"
+
+printf '\n%scctokmon installer%s\n' "${BOLD}${CYAN}" "${R}"
+printf '%s\n\n' "──────────────────"
+
+# Bash 4+ — checked before any Bash 4-only syntax (declare -A, ${var,,}) runs.
+# Can't auto-install: this script is already running under the old Bash.
+if [[ "${BASH_VERSINFO[0]}" -lt 4 ]]; then
+    err "Bash 4.0+ required. You have ${BASH_VERSION}."
+    if [[ "$OS" == "Darwin" ]]; then
+        info "Install: brew install bash   (then open a new shell and re-run)"
+    fi
+    exit 1
+fi
+ok "Bash ${BASH_VERSION}"
+
+# ── Detect OS and package manager ──────────────────────────────────────────────
 PKG_MGR=""
 if   [[ "$OS" == "Darwin" ]] && command -v brew    >/dev/null 2>&1; then PKG_MGR="brew"
 elif command -v apt-get >/dev/null 2>&1;                               then PKG_MGR="apt"
@@ -60,19 +75,6 @@ pkg_name() {
 }
 
 # ── Dependency checks ──────────────────────────────────────────────────────────
-
-printf '\n%scctokmon installer%s\n' "${BOLD}${CYAN}" "${R}"
-printf '%s\n\n' "──────────────────"
-
-# Bash 4+ — can't auto-install, must exit immediately
-if [[ "${BASH_VERSINFO[0]}" -lt 4 ]]; then
-    err "Bash 4.0+ required. You have ${BASH_VERSION}."
-    if [[ "$OS" == "Darwin" ]]; then
-        info "Install: brew install bash"
-    fi
-    exit 1
-fi
-ok "Bash ${BASH_VERSION}"
 
 # Check remaining deps, collecting any that are missing
 MISSING_TOOLS=()
@@ -113,7 +115,7 @@ if [[ ${#MISSING_TOOLS[@]} -gt 0 ]]; then
     case "$PKG_MGR" in
         brew)
             printf '  Install with Homebrew (%s)? [Y/n] ' "${PKG_LIST[*]}"
-            read -r ans
+            read -r ans || ans=""   # no input (EOF) means take the default
             if [[ "${ans,,}" == "n" ]]; then
                 info "Run manually: brew install ${PKG_LIST[*]}"; exit 1
             fi
@@ -121,7 +123,7 @@ if [[ ${#MISSING_TOOLS[@]} -gt 0 ]]; then
             ;;
         apt)
             printf '  Install with apt (%s)? [Y/n] ' "${PKG_LIST[*]}"
-            read -r ans
+            read -r ans || ans=""   # no input (EOF) means take the default
             if [[ "${ans,,}" == "n" ]]; then
                 info "Run manually: sudo apt install ${PKG_LIST[*]}"; exit 1
             fi
@@ -129,7 +131,7 @@ if [[ ${#MISSING_TOOLS[@]} -gt 0 ]]; then
             ;;
         dnf|yum)
             printf '  Install with %s (%s)? [Y/n] ' "$PKG_MGR" "${PKG_LIST[*]}"
-            read -r ans
+            read -r ans || ans=""   # no input (EOF) means take the default
             if [[ "${ans,,}" == "n" ]]; then
                 info "Run manually: sudo $PKG_MGR install ${PKG_LIST[*]}"; exit 1
             fi
@@ -193,7 +195,7 @@ if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
     if [[ -n "$existing_sl" ]]; then
         warn "A statusLine is already configured: ${existing_sl}"
         printf '  Overwrite with cctokmon? [y/N] '
-        read -r ans
+        read -r ans || ans=""   # no input (EOF) means take the default
         if [[ "${ans,,}" != "y" ]]; then
             info "Skipped. To configure manually:"
             info "  Set \"statusLine\": \"${STATUSLINE_DEST}\" in ~/.claude/settings.json"
@@ -203,13 +205,13 @@ if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
         fi
     else
         printf '  Configure now? [Y/n] '
-        read -r ans
+        read -r ans || ans=""   # no input (EOF) means take the default
         configure_sl=1
         [[ "${ans,,}" == "n" ]] && configure_sl=0
     fi
 else
     printf '  Configure now? [Y/n] '
-    read -r ans
+    read -r ans || ans=""   # no input (EOF) means take the default
     configure_sl=1
     [[ "${ans,,}" == "n" ]] && configure_sl=0
 fi
