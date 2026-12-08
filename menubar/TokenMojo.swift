@@ -18,6 +18,25 @@ struct BridgeState: Decodable {
         let totalOutputTokens: Int?
         let contextWindowSize: Int?
         let usedPercentage: Double?
+        let currentUsage: Usage?
+
+        struct Usage: Decodable {
+            let inputTokens: Int?
+            let cacheCreationInputTokens: Int?
+            let cacheReadInputTokens: Int?
+        }
+
+        /// Tokens in the context now: everything the last request sent.
+        var usedTokens: Int? {
+            currentUsage.map { ($0.inputTokens ?? 0) + ($0.cacheCreationInputTokens ?? 0) + ($0.cacheReadInputTokens ?? 0) }
+        }
+
+        // used_percentage does not track current_usage / context_window_size (63% reported for 95k of 1M),
+        // so measure against the real window whenever the token counts are there.
+        var windowPercent: Double? {
+            guard let used = usedTokens, let size = contextWindowSize, size > 0 else { return usedPercentage }
+            return Double(used) * 100 / Double(size)
+        }
     }
     struct Limit: Decodable { let usedPercentage: Double?; let resetsAt: Double? }
     struct RateLimits: Decodable { let fiveHour: Limit?; let sevenDay: Limit? }
@@ -29,11 +48,35 @@ struct BridgeState: Decodable {
     let cost: Cost?
     let contextWindow: ContextWindow?
     let rateLimits: RateLimits?
+    /// Terminal Claude Code runs in, added by cctokmon-statusline.sh to per-session files.
+    let cctokmonTty: String?
+
+    var displayTitle: String {
+        sessionName ?? workspace?.currentDir.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Session"
+    }
 }
 
 struct GlanceGauge {
     let label: String
     let percent: Double?
+    let color: NSColor
+}
+
+/// Token count at which the context gauge turns red; 0 means off.
+enum ContextAlert {
+    static let defaultsKey = "contextAlertTokens"
+    static let presets = [100_000, 150_000, 200_000, 300_000, 500_000, 800_000]
+    static var tokens: Int { UserDefaults.standard.integer(forKey: defaultsKey) }
+}
+
+struct SessionCommand {
+    let tty: String
+    let command: String
+    let title: String
+}
+
+struct SessionCommandError: LocalizedError {
+    let errorDescription: String?
 }
 
 struct SessionSnapshot: Identifiable {
@@ -63,11 +106,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        let sessions = loadSessions()
         switch loadState() {
         case .failure(let error):
             menu.addItem(NSMenuItem(title: error.localizedDescription, action: nil, keyEquivalent: ""))
         case .success(let (state, updated)):
-            let panel = NSHostingView(rootView: DashboardPanel(state: state, updated: updated, sessions: loadSessions()))
+            let panel = NSHostingView(rootView: DashboardPanel(state: state, updated: updated, sessions: sessions))
             panel.frame.size = panel.fittingSize
             let item = NSMenuItem()
             item.view = panel
@@ -77,6 +121,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let popOutItem = NSMenuItem(title: "Pop Out Window", action: #selector(showPopOut), keyEquivalent: "p")
         popOutItem.target = self
         menu.addItem(popOutItem)
+        menu.addItem(contextAlertItem())
+        if let actions = sessionActionsItem(sessions) {
+            menu.addItem(actions)
+        }
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -96,10 +144,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var gauges: [GlanceGauge] = []
         // API-key users get no rate limits, so only the context gauge shows for them.
         if let limits = state.rateLimits {
-            gauges = [GlanceGauge(label: "5h", percent: livePercent(limits.fiveHour)),
-                      GlanceGauge(label: "7d", percent: livePercent(limits.sevenDay))]
+            gauges = [limits.fiveHour, limits.sevenDay].enumerated().map { index, limit in
+                let percent = livePercent(limit)
+                return GlanceGauge(label: index == 0 ? "5h" : "7d", percent: percent, color: severity(percent ?? 0))
+            }
         }
-        gauges.append(GlanceGauge(label: "ctx", percent: state.contextWindow?.usedPercentage))
+        gauges.append(GlanceGauge(label: "ctx", percent: state.contextWindow?.windowPercent,
+                                  color: contextColor(state.contextWindow)))
         let summary = (gauges.map { "\($0.label) \(percentText($0.percent))" } + [cost]).joined(separator: " · ")
         button.title = ""
         button.image = glanceImage(gauges: gauges, trailing: cost)
@@ -174,6 +225,76 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return SessionSnapshot(id: file.deletingPathExtension().lastPathComponent, state: state, updated: updated)
         }
         return sessions.sorted { $0.updated > $1.updated }
+    }
+
+    private func contextAlertItem() -> NSMenuItem {
+        let current = ContextAlert.tokens
+        let choices = NSMenu()
+        for tokens in [0] + ContextAlert.presets {
+            let choice = NSMenuItem(title: tokens == 0 ? "Off" : tokenText(tokens),
+                                    action: #selector(setContextAlert(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.tag = tokens
+            choice.state = tokens == current ? .on : .off
+            choices.addItem(choice)
+        }
+        let item = NSMenuItem(title: current == 0 ? "Context Alert" : "Context Alert: \(tokenText(current))",
+                              action: nil, keyEquivalent: "")
+        item.submenu = choices
+        return item
+    }
+
+    @objc private func setContextAlert(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.tag, forKey: ContextAlert.defaultsKey)
+        refreshGlance()
+    }
+
+    /// One entry per terminal: sessions are newest first, so an older session that
+    /// ran in a reused terminal is dropped rather than sent the command.
+    private func sessionActionsItem(_ sessions: [SessionSnapshot]) -> NSMenuItem? {
+        var seenTerminals = Set<String>()
+        let reachable = sessions.filter { session in
+            guard let tty = session.state.cctokmonTty, !tty.isEmpty else { return false }
+            return seenTerminals.insert(tty).inserted
+        }
+        guard !reachable.isEmpty else { return nil }
+        let sessionsMenu = NSMenu()
+        for session in reachable.prefix(10) {
+            let state = session.state
+            let actions = NSMenu()
+            for (title, command) in [("Compact", "/compact"), ("Clear…", "/clear")] {
+                let action = NSMenuItem(title: title, action: #selector(sendToSession(_:)), keyEquivalent: "")
+                action.target = self
+                action.representedObject = SessionCommand(tty: state.cctokmonTty ?? "", command: command,
+                                                          title: state.displayTitle)
+                actions.addItem(action)
+            }
+            let entry = NSMenuItem(title: "\(state.displayTitle) · ctx \(percentText(state.contextWindow?.windowPercent))",
+                                   action: nil, keyEquivalent: "")
+            entry.submenu = actions
+            sessionsMenu.addItem(entry)
+        }
+        let item = NSMenuItem(title: "Session Actions", action: nil, keyEquivalent: "")
+        item.submenu = sessionsMenu
+        return item
+    }
+
+    @objc private func sendToSession(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? SessionCommand else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if target.command == "/clear" {
+            let confirm = NSAlert()
+            confirm.messageText = "Clear \(target.title)?"
+            confirm.informativeText = "Claude Code starts a new conversation in that terminal. The current one leaves its context."
+            confirm.addButton(withTitle: "Clear")
+            confirm.addButton(withTitle: "Cancel")
+            guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        }
+        do {
+            try typeIntoITerm(tty: target.tty, text: target.command)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 
     @objc private func toggleLaunchAtLogin() {
@@ -311,8 +432,8 @@ struct ContextCard: View {
     let context: BridgeState.ContextWindow
 
     var body: some View {
-        let percent = context.usedPercentage ?? 0
-        let size = context.contextWindowSize.map { $0 >= 1_000_000 ? "\($0 / 1_000_000)M" : "\($0 / 1000)k" } ?? "?"
+        let percent = context.windowPercent ?? 0
+        let size = context.contextWindowSize.map(tokenText) ?? "?"
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Context window", systemImage: "brain.head.profile")
@@ -320,7 +441,7 @@ struct ContextCard: View {
                 Spacer()
                 Text("\(percentText(percent)) of \(size)").font(.subheadline).monospacedDigit()
             }
-            CapsuleBar(percent: percent).frame(height: 8)
+            CapsuleBar(percent: percent, color: contextColor(context)).frame(height: 8)
         }
         .padding(12)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
@@ -335,7 +456,7 @@ struct SessionRow: View {
         let state = session.state
         let folder = state.workspace?.currentDir.map { URL(fileURLWithPath: $0).lastPathComponent }
         let isActive = session.updated.timeIntervalSinceNow > -600
-        let context = state.contextWindow?.usedPercentage ?? 0
+        let context = state.contextWindow?.windowPercent ?? 0
         let ageFormatter = RelativeDateTimeFormatter()
         ageFormatter.unitsStyle = .abbreviated
         return HStack(spacing: 10) {
@@ -344,7 +465,7 @@ struct SessionRow: View {
                 .frame(width: 8, height: 8)
                 .help(isActive ? "Active in the last 10 minutes" : "Idle")
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.sessionName ?? folder ?? "Session")
+                Text(state.displayTitle)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Text([folder, state.model?.displayName,
@@ -360,7 +481,7 @@ struct SessionRow: View {
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                 HStack(spacing: 4) {
-                    CapsuleBar(percent: context).frame(width: 36, height: 5)
+                    CapsuleBar(percent: context, color: contextColor(state.contextWindow)).frame(width: 36, height: 5)
                     Text(percentText(context)).font(.caption2).monospacedDigit()
                 }
             }
@@ -373,13 +494,14 @@ struct SessionRow: View {
 
 struct CapsuleBar: View {
     let percent: Double
+    let color: NSColor
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.1))
                 Capsule()
-                    .fill(LinearGradient(colors: [.teal, Color(nsColor: severity(percent))],
+                    .fill(LinearGradient(colors: [.teal, Color(nsColor: color)],
                                          startPoint: .leading, endPoint: .trailing))
                     .frame(width: geometry.size.width * min(percent, 100) / 100)
             }
@@ -440,7 +562,7 @@ func glanceImage(gauges: [GlanceGauge], trailing: String) -> NSImage {
                               endAngle: 90 - 360 * min(pct, 100) / 100, clockwise: true)
                 arc.lineWidth = lineWidth
                 arc.lineCapStyle = .round
-                severity(pct).setStroke()
+                gauge.color.setStroke()
                 arc.stroke()
             }
             x += ring + gap
@@ -468,6 +590,66 @@ func resetText(_ limit: BridgeState.Limit?) -> String {
         ? reset.formatted(.dateTime.weekday().hour().minute())
         : reset.formatted(date: .omitted, time: .shortened)
     return "Resets \(when)"
+}
+
+/// Red once the context holds the alert's token count; otherwise coloured by share of the real window.
+func contextColor(_ context: BridgeState.ContextWindow?) -> NSColor {
+    if ContextAlert.tokens > 0, let used = context?.usedTokens, used >= ContextAlert.tokens { return .systemRed }
+    return severity(context?.windowPercent ?? 0)
+}
+
+/// Types text and Return into the iTerm2 session on the terminal, as if at the keyboard.
+func typeIntoITerm(tty: String, text: String) throws {
+    // The name comes from a file on disk and is spliced into AppleScript, so accept only the ps form.
+    guard tty.range(of: #"^ttys[0-9]+$"#, options: .regularExpression) != nil else {
+        throw SessionCommandError(errorDescription: "Unexpected terminal name: \(tty)")
+    }
+    guard try claudeIsRunning(on: tty) else {
+        throw SessionCommandError(errorDescription: "Claude Code is no longer running in /dev/\(tty).")
+    }
+    let source = """
+    tell application "iTerm2"
+        repeat with w in windows
+            repeat with t in tabs of w
+                repeat with s in sessions of t
+                    if tty of s is "/dev/\(tty)" then
+                        tell s to write text "\(text)" newline no
+                        tell s to write text (character id 13) newline no
+                        return true
+                    end if
+                end repeat
+            end repeat
+        end repeat
+    end tell
+    return false
+    """
+    var scriptError: NSDictionary?
+    let reply = NSAppleScript(source: source)?.executeAndReturnError(&scriptError)
+    if let scriptError {
+        let message = scriptError[NSAppleScript.errorMessage] as? String ?? "AppleScript failed"
+        throw SessionCommandError(errorDescription: "Cannot type into iTerm2: \(message)")
+    }
+    guard reply?.booleanValue == true else {
+        throw SessionCommandError(errorDescription: "No iTerm2 session uses /dev/\(tty). Only iTerm2 is supported.")
+    }
+}
+
+private func claudeIsRunning(on tty: String) throws -> Bool {
+    let ps = Process()
+    ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+    ps.arguments = ["-t", tty, "-o", "comm="]
+    let output = Pipe()
+    ps.standardOutput = output
+    try ps.run()
+    let commands = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    ps.waitUntilExit()
+    return commands.split(separator: "\n").contains {
+        URL(fileURLWithPath: $0.trimmingCharacters(in: .whitespaces)).lastPathComponent == "claude"
+    }
+}
+
+func tokenText(_ tokens: Int) -> String {
+    tokens >= 1_000_000 ? "\(tokens / 1_000_000)M" : "\(tokens / 1000)k"
 }
 
 func severity(_ pct: Double) -> NSColor {
