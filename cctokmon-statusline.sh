@@ -32,7 +32,12 @@ if command -v jq >/dev/null 2>&1; then
             pid=$parent
         done
         mkdir -p "$SESSIONS_DIR"
-        printf '%s' "$input" | jq -c --arg tty "$session_tty" '. + {cctokmon_tty: $tty}' \
+        # Inside a herdr pane the app sends /compact through herdr instead of iTerm2
+        printf '%s' "$input" | jq -c --arg tty "$session_tty" \
+            --arg pane "${HERDR_PANE_ID:-}" --arg socket "${HERDR_SOCKET_PATH:-}" --arg bin "${HERDR_BIN_PATH:-}" \
+            '. + {cctokmon_tty: $tty}
+               + (if $pane != "" and $socket != "" and $bin != ""
+                  then {cctokmon_herdr: {pane: $pane, socket: $socket, bin: $bin}} else {} end)' \
             > "$SESSIONS_DIR/$sid.json.tmp" && mv "$SESSIONS_DIR/$sid.json.tmp" "$SESSIONS_DIR/$sid.json"
         find "$SESSIONS_DIR" -name '*.json' -mtime +7 -delete 2>/dev/null
     fi

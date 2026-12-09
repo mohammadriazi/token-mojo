@@ -50,6 +50,14 @@ struct BridgeState: Decodable {
     let rateLimits: RateLimits?
     /// Terminal Claude Code runs in, added by cctokmon-statusline.sh to per-session files.
     let cctokmonTty: String?
+    /// herdr pane Claude Code runs in, when it runs inside herdr.
+    let cctokmonHerdr: HerdrPane?
+
+    struct HerdrPane: Decodable {
+        let pane: String
+        let socket: String
+        let bin: String
+    }
 
     var displayTitle: String {
         sessionName ?? workspace?.currentDir.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Session"
@@ -71,6 +79,7 @@ enum ContextAlert {
 
 struct SessionCommand {
     let tty: String
+    let herdr: BridgeState.HerdrPane?
     let command: String
     let title: String
 }
@@ -265,7 +274,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for (title, command) in [("Compact", "/compact"), ("Clear…", "/clear")] {
                 let action = NSMenuItem(title: title, action: #selector(sendToSession(_:)), keyEquivalent: "")
                 action.target = self
-                action.representedObject = SessionCommand(tty: state.cctokmonTty ?? "", command: command,
+                action.representedObject = SessionCommand(tty: state.cctokmonTty ?? "", herdr: state.cctokmonHerdr, command: command,
                                                           title: state.displayTitle)
                 actions.addItem(action)
             }
@@ -291,7 +300,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard confirm.runModal() == .alertFirstButtonReturn else { return }
         }
         do {
-            try typeIntoITerm(tty: target.tty, text: target.command)
+            if let herdr = target.herdr {
+                try promptHerdrPane(herdr, text: target.command)
+            } else {
+                try typeIntoITerm(tty: target.tty, text: target.command)
+            }
         } catch {
             NSAlert(error: error).runModal()
         }
@@ -631,6 +644,28 @@ func typeIntoITerm(tty: String, text: String) throws {
     }
     guard reply?.booleanValue == true else {
         throw SessionCommandError(errorDescription: "No iTerm2 session uses /dev/\(tty). Only iTerm2 is supported.")
+    }
+}
+
+/// Submits text to the Claude Code agent in a herdr pane; herdr refuses if the pane has no agent.
+func promptHerdrPane(_ herdr: BridgeState.HerdrPane, text: String) throws {
+    // The values come from a file on disk, so run only a herdr binary and pass a plain pane id.
+    guard herdr.bin.hasPrefix("/"), URL(fileURLWithPath: herdr.bin).lastPathComponent == "herdr",
+          herdr.pane.range(of: #"^[A-Za-z0-9][A-Za-z0-9:_-]*$"#, options: .regularExpression) != nil else {
+        throw SessionCommandError(errorDescription: "Unexpected herdr pane: \(herdr.pane)")
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: herdr.bin)
+    process.arguments = ["agent", "prompt", herdr.pane, text]
+    process.environment = ProcessInfo.processInfo.environment.merging(["HERDR_SOCKET_PATH": herdr.socket]) { $1 }
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = output
+    try process.run()
+    let reply = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+        throw SessionCommandError(errorDescription: "herdr could not send \(text) to pane \(herdr.pane): \(reply)")
     }
 }
 
