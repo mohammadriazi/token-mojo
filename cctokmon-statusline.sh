@@ -22,8 +22,23 @@ if command -v jq >/dev/null 2>&1; then
     sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
     # session_id becomes a filename, so accept only UUID-style characters
     if [[ "$sid" =~ ^[A-Za-z0-9-]+$ ]]; then
+        # Claude Code runs this detached from its terminal, so walk up to the
+        # first ancestor that has one; the menu bar app types /compact there.
+        session_tty="" pid=$$
+        while [[ "$pid" -gt 1 ]]; do
+            read -r parent tty_name <<< "$(ps -o ppid=,tty= -p "$pid" 2>/dev/null)"
+            [[ "$tty_name" == ttys* ]] && { session_tty=$tty_name; break; }
+            [[ -n "$parent" ]] || break
+            pid=$parent
+        done
         mkdir -p "$SESSIONS_DIR"
-        printf '%s\n' "$input" > "$SESSIONS_DIR/$sid.json.tmp" && mv "$SESSIONS_DIR/$sid.json.tmp" "$SESSIONS_DIR/$sid.json"
+        # Inside a herdr pane the app sends /compact through herdr instead of iTerm2
+        printf '%s' "$input" | jq -c --arg tty "$session_tty" \
+            --arg pane "${HERDR_PANE_ID:-}" --arg socket "${HERDR_SOCKET_PATH:-}" --arg bin "${HERDR_BIN_PATH:-}" \
+            '. + {cctokmon_tty: $tty}
+               + (if $pane != "" and $socket != "" and $bin != ""
+                  then {cctokmon_herdr: {pane: $pane, socket: $socket, bin: $bin}} else {} end)' \
+            > "$SESSIONS_DIR/$sid.json.tmp" && mv "$SESSIONS_DIR/$sid.json.tmp" "$SESSIONS_DIR/$sid.json"
         find "$SESSIONS_DIR" -name '*.json' -mtime +7 -delete 2>/dev/null
     fi
 fi

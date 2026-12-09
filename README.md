@@ -216,6 +216,11 @@ open ~/Applications/TokenMojo.app
 
 Enable **Launch at Login** from its menu to start it automatically. Re-run `build.sh` after pulling updates.
 
+The context gauge measures tokens in use against the session's real context window (for example 1M). Two menu items act on that:
+
+- **Context Alert** sets a token limit (100k to 800k, or Off). The context gauge turns red once a session reaches it.
+- **Session Actions** lists each running session by terminal. **Compact** types `/compact` into it; **Clear…** asks first, then types `/clear`. Inside [herdr](https://herdr.dev) it sends the command with `herdr agent prompt`; otherwise it types into the iTerm2 tab (iTerm2 only), and macOS asks once for permission to control iTerm2. Sessions appear here after the updated bridge script has run in them (re-run `install.sh` or copy `cctokmon-statusline.sh` to `~/.claude/`).
+
 If you already use your own statusline script, keep it and chain the bridge from inside it instead of replacing it:
 
 ```bash
