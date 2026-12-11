@@ -212,7 +212,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // Claude Code signals no session end, so "recent" is the best proxy for "open".
+    /// Open sessions, newest first. Claude Code signals no session end, so a terminal's newest file
+    /// is its current session and stays listed while the terminal runs claude. A session with no
+    /// terminal can only be judged by recent activity.
     private func loadSessions() -> [SessionSnapshot] {
         let files: [URL]
         do {
@@ -227,17 +229,22 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cutoff = Date().addingTimeInterval(-12 * 3600)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let sessions: [SessionSnapshot] = files.compactMap { file in
+        let saved: [(id: String, state: BridgeState, updated: Date)] = files.compactMap { file in
             guard file.pathExtension == "json",
                   let updated = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  updated > cutoff,
                   // Writes are atomic renames, so an undecodable file is foreign and safe to skip.
                   let data = try? Data(contentsOf: file),
                   let state = try? decoder.decode(BridgeState.self, from: data) else { return nil }
-            return SessionSnapshot(id: file.deletingPathExtension().lastPathComponent, state: state, updated: updated,
-                                   memoryBytes: state.cctokmonPid.flatMap(claudeMemory))
+            return (file.deletingPathExtension().lastPathComponent, state, updated)
         }
-        return sessions.sorted { $0.updated > $1.updated }
+        var seenTerminals = Set<String>()
+        return saved.sorted { $0.updated > $1.updated }
+            .filter { session in
+                guard let tty = session.state.cctokmonTty, !tty.isEmpty else { return session.updated > cutoff }
+                return seenTerminals.insert(tty).inserted && (try? claudeIsRunning(on: tty)) == true
+            }
+            .map { SessionSnapshot(id: $0.id, state: $0.state, updated: $0.updated,
+                                   memoryBytes: $0.state.cctokmonPid.flatMap(claudeMemory)) }
     }
 
     private func contextAlertItem() -> NSMenuItem {
@@ -262,17 +269,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshGlance()
     }
 
-    /// One entry per terminal: sessions are newest first, so an older session that
-    /// ran in a reused terminal is dropped rather than sent the command.
+    /// One entry per open terminal session; loadSessions already keeps one session per terminal.
     private func sessionActionsItem(_ sessions: [SessionSnapshot]) -> NSMenuItem? {
-        var seenTerminals = Set<String>()
-        let reachable = sessions.filter { session in
-            guard let tty = session.state.cctokmonTty, !tty.isEmpty else { return false }
-            return seenTerminals.insert(tty).inserted
-        }
+        let reachable = sessions.filter { !($0.state.cctokmonTty ?? "").isEmpty }
         guard !reachable.isEmpty else { return nil }
         let sessionsMenu = NSMenu()
-        for session in reachable.prefix(10) {
+        for session in reachable {
             let state = session.state
             let actions = NSMenu()
             for (title, command) in [("Compact", "/compact"), ("Clear…", "/clear")] {
@@ -385,7 +387,7 @@ struct DashboardPanel: View {
         let totalCost = sessions.reduce(0) { $0 + ($1.state.cost?.totalCostUsd ?? 0) }
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label("Sessions · last 12h", systemImage: "rectangle.stack")
+                Label("Open sessions", systemImage: "rectangle.stack")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("\(sessions.count) · \(String(format: "$%.2f", totalCost)) total")
@@ -394,7 +396,7 @@ struct DashboardPanel: View {
                     .monospacedDigit()
             }
             .padding(.bottom, 4)
-            ForEach(sessions.prefix(10)) { session in
+            ForEach(sessions) { session in
                 SessionRow(session: session, isCurrent: session.id == state.sessionId)
             }
         }
@@ -482,10 +484,10 @@ struct SessionRow: View {
                 .frame(width: 8, height: 8)
                 .help(isActive ? "Active in the last 10 minutes" : "Idle")
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.displayTitle)
+                Text(folder ?? state.displayTitle)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text([folder, state.model?.displayName,
+                Text([folder == nil ? nil : state.sessionName, state.model?.displayName,
                       session.memoryBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) },
                       ageFormatter.localizedString(for: session.updated, relativeTo: Date())]
                         .compactMap { $0 }.joined(separator: " · "))
