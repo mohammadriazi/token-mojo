@@ -52,6 +52,8 @@ struct BridgeState: Decodable {
     let cctokmonTty: String?
     /// herdr pane Claude Code runs in, when it runs inside herdr.
     let cctokmonHerdr: HerdrPane?
+    /// Process id of the Claude Code process, added by cctokmon-statusline.sh.
+    let cctokmonPid: Int32?
 
     struct HerdrPane: Decodable {
         let pane: String
@@ -92,6 +94,7 @@ struct SessionSnapshot: Identifiable {
     let id: String
     let state: BridgeState
     let updated: Date
+    let memoryBytes: UInt64?
 }
 
 final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -231,7 +234,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   // Writes are atomic renames, so an undecodable file is foreign and safe to skip.
                   let data = try? Data(contentsOf: file),
                   let state = try? decoder.decode(BridgeState.self, from: data) else { return nil }
-            return SessionSnapshot(id: file.deletingPathExtension().lastPathComponent, state: state, updated: updated)
+            return SessionSnapshot(id: file.deletingPathExtension().lastPathComponent, state: state, updated: updated,
+                                   memoryBytes: state.cctokmonPid.flatMap(claudeMemory))
         }
         return sessions.sorted { $0.updated > $1.updated }
     }
@@ -482,6 +486,7 @@ struct SessionRow: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Text([folder, state.model?.displayName,
+                      session.memoryBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) },
                       ageFormatter.localizedString(for: session.updated, relativeTo: Date())]
                         .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
@@ -670,9 +675,15 @@ func promptHerdrPane(_ herdr: BridgeState.HerdrPane, text: String) throws {
 }
 
 private func claudeIsRunning(on tty: String) throws -> Bool {
+    try runsClaude(processSelection: ["-t", tty])
+}
+
+/// Whether ps lists a claude command among the processes it selects. The kernel's own process
+/// name is the binary's version (such as 2.1.339), so ask ps, which names it from argv[0].
+private func runsClaude(processSelection: [String]) throws -> Bool {
     let ps = Process()
     ps.executableURL = URL(fileURLWithPath: "/bin/ps")
-    ps.arguments = ["-t", tty, "-o", "comm="]
+    ps.arguments = processSelection + ["-o", "comm="]
     let output = Pipe()
     ps.standardOutput = output
     try ps.run()
@@ -681,6 +692,17 @@ private func claudeIsRunning(on tty: String) throws -> Bool {
     return commands.split(separator: "\n").contains {
         URL(fileURLWithPath: $0.trimmingCharacters(in: .whitespaces)).lastPathComponent == "claude"
     }
+}
+
+/// Memory the session's Claude process uses, as Activity Monitor's Memory column counts it.
+/// Nil once the process has exited or its pid now belongs to another program.
+func claudeMemory(pid: Int32) -> UInt64? {
+    guard (try? runsClaude(processSelection: ["-p", String(pid)])) == true else { return nil }
+    var usage = rusage_info_v2()
+    let status = withUnsafeMutablePointer(to: &usage) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+    }
+    return status == 0 ? usage.ri_phys_footprint : nil
 }
 
 func tokenText(_ tokens: Int) -> String {
