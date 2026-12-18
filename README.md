@@ -211,7 +211,7 @@ The statusline script must complete in under 100ms (Claude Code requirement). It
 
 ## TokenMojo: macOS menu bar app
 
-`menubar/` contains TokenMojo, a native menu bar companion (macOS 13+). The menu bar shows ring gauges for the 5-hour limit, 7-day limit and context window plus session cost; clicking it opens a dashboard with the active session's details and a list of every session from the last 12 hours. **Pop Out Window** opens the same dashboard in a floating window that stays on top.
+`menubar/` contains TokenMojo, a native menu bar companion (macOS 13+). The menu bar shows ring gauges for the 5-hour limit, 7-day limit and context window plus session cost; clicking it opens a dashboard with the active session's details and a list of every open session, one row per terminal, titled by its folder with the session name beneath. **Pop Out Window** opens the same dashboard in a floating window that stays on top. Each session row also shows the memory its Claude Code process uses, measured the way Activity Monitor's Memory column does; the row leaves it out once that process has exited.
 
 It reads the bridge files, so complete the [Installation](#installation) with the statusline bridge enabled first. Then build it (needs the Xcode command line tools: `xcode-select --install`):
 
@@ -221,6 +221,11 @@ open ~/Applications/TokenMojo.app
 ```
 
 Enable **Launch at Login** from its menu to start it automatically. Re-run `build.sh` after pulling updates.
+
+The context gauge measures tokens in use against the session's real context window (for example 1M). Two menu items act on that:
+
+- **Context Alert** sets a token limit (100k to 800k, or Off). The context gauge turns red once a session reaches it.
+- **Session Actions** lists each running session by terminal. **Compact** types `/compact` into it; **Clear…** asks first, then types `/clear`. Inside [herdr](https://herdr.dev) it sends the command with `herdr agent prompt`; otherwise it types into the iTerm2 tab (iTerm2 only), and macOS asks once for permission to control iTerm2. Sessions appear here after the updated bridge script has run in them (re-run `install.sh` or copy `cctokmon-statusline.sh` to `~/.claude/`).
 
 If you already use your own statusline script, keep it and chain the bridge from inside it instead of replacing it:
 
